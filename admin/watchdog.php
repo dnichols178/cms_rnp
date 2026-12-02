@@ -16,24 +16,37 @@ if (isset($_GET['action']) && $_GET['action'] === 'clear') {
 }
 
 $type_filter = trim($_GET['type'] ?? '');
+$hide_404 = ($type_filter === '' && (!isset($_GET['show_404']) || $_GET['show_404'] !== '1'));
+
+$where = [];
+$params = [];
+
+if ($type_filter !== '') {
+    $where[] = 'w.type = :type';
+    $params['type'] = $type_filter;
+} elseif ($hide_404) {
+    $where[] = "w.type != 'page_not_found'";
+}
+
 $sql = '
     SELECT w.*, u.username 
     FROM watchdog w
     LEFT JOIN users u ON u.id = w.uid
 ';
-$params = [];
-
-if ($type_filter !== '') {
-    $sql .= ' WHERE w.type = :type';
-    $params['type'] = $type_filter;
+if (!empty($where)) {
+    $sql .= ' WHERE ' . implode(' AND ', $where);
 }
-
 $sql .= ' ORDER BY w.id DESC LIMIT 100';
+
 $stmt = $db->prepare($sql);
 $stmt->execute($params);
 $logs = $stmt->fetchAll();
 
-$types = $db->query('SELECT DISTINCT type FROM watchdog ORDER BY type ASC')->fetchAll(PDO::FETCH_COLUMN);
+$types = ['backup', 'content', 'email', 'page_not_found', 'registration', 'security', 'spam', 'system'];
+if ($type_filter !== '' && !in_array($type_filter, $types, true)) {
+    $types[] = $type_filter;
+    sort($types);
+}
 ?>
 <!DOCTYPE html>
 <html>
@@ -52,7 +65,7 @@ $types = $db->query('SELECT DISTINCT type FROM watchdog ORDER BY type ASC')->fet
         <?php require __DIR__ . '/nav.php'; ?>
         <main class="admin-main">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 20px;">
-                <h1>Reports &raquo; Recent Log Messages</h1>
+                <h1>Reports » Recent Log Messages</h1>
                 <div>
                     <a href="<?= base_path('admin/watchdog.php?action=clear&csrf_token=' . get_csrf_token()) ?>" 
                        data-confirm="Clear all recorded event logs? This action cannot be undone." 
@@ -65,17 +78,25 @@ $types = $db->query('SELECT DISTINCT type FROM watchdog ORDER BY type ASC')->fet
             <?php render_flash_messages(); ?>
 
             <section class="card" style="padding: 15px; margin-bottom: 20px;">
-                <form method="GET" style="display:flex; gap: 15px; align-items:center;">
+                <form method="GET" style="display:flex; gap: 15px; align-items:center; flex-wrap:wrap;">
                     <label style="font-weight:600;">Filter by Event Type:</label>
-                    <select name="type" onchange="this.form.submit()" style="max-width: 200px;">
+                    <select name="type" onchange="this.form.submit()" style="max-width: 220px;">
                         <option value="">-- All Types --</option>
                         <?php foreach ($types as $t): ?>
                             <option value="<?= htmlspecialchars($t) ?>" <?= $type_filter === $t ? 'selected' : '' ?>>
-                                <?= htmlspecialchars(ucfirst($t)) ?>
+                                <?= htmlspecialchars(ucfirst(str_replace('_', ' ', $t))) ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
-                    <?php if ($type_filter): ?>
+
+                    <?php if ($type_filter === ''): ?>
+                        <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.9rem;">
+                            <input type="checkbox" name="show_404" value="1" onchange="this.form.submit()" <?= !$hide_404 ? 'checked' : '' ?>>
+                            Include 404 (Page Not Found) entries
+                        </label>
+                    <?php endif; ?>
+
+                    <?php if ($type_filter || !$hide_404): ?>
                         <a href="<?= base_path('admin/watchdog.php') ?>" class="btn-secondary" style="font-size:0.8rem;">Reset</a>
                     <?php endif; ?>
                 </form>
