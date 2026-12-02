@@ -184,9 +184,13 @@ function save_node(array $data, ?int $id = null, array $term_ids = [], string $l
 
     require_once __DIR__ . '/tokens.php';
 
+    $content_type = get_content_type($data['type']);
+    $track_analytics = isset($data['track_analytics'])
+        ? (int)$data['track_analytics']
+        : (int)($content_type['default_track_analytics'] ?? 0);
+
     // 1. Determine base pattern/string to process
     if ($auto_slug === 1 || empty($data['slug'])) {
-        $content_type = get_content_type($data['type']);
         $pattern = trim($content_type['url_pattern'] ?? '');
         if ($pattern === '') {
             $pattern = ($data['type'] === 'article') ? 'news/[node:created:Y]/[node:title]' : '[node:title]';
@@ -225,8 +229,8 @@ function save_node(array $data, ?int $id = null, array $term_ids = [], string $l
 
     if ($id === null) {
         $stmt = $db->prepare('
-            INSERT INTO nodes (type, title, seo_title, seo_description, seo_focus_keyword, slug, auto_slug, body, format, keywords, fields_data, uid, status, publish_on, unpublish_on, template)
-            VALUES (:type, :title, :seo_title, :seo_description, :seo_focus_keyword, :slug, :auto_slug, :body, :format, :keywords, :fields_data, :uid, :status, :publish_on, :unpublish_on, :template)
+            INSERT INTO nodes (type, title, seo_title, seo_description, seo_focus_keyword, slug, auto_slug, body, format, keywords, fields_data, uid, status, track_analytics, publish_on, unpublish_on, template)
+            VALUES (:type, :title, :seo_title, :seo_description, :seo_focus_keyword, :slug, :auto_slug, :body, :format, :keywords, :fields_data, :uid, :status, :track_analytics, :publish_on, :unpublish_on, :template)
         ');
         $stmt->execute([
             'type'              => $data['type'],
@@ -242,6 +246,7 @@ function save_node(array $data, ?int $id = null, array $term_ids = [], string $l
             'fields_data'       => $fields_json,
             'uid'               => $data['uid'],
             'status'            => $data['status'] ?? 'published',
+            'track_analytics'   => $track_analytics,
             'publish_on'        => !empty($data['publish_on']) ? $data['publish_on'] : null,
             'unpublish_on'      => !empty($data['unpublish_on']) ? $data['unpublish_on'] : null,
             'template'          => $data['template'] ?? null
@@ -253,7 +258,8 @@ function save_node(array $data, ?int $id = null, array $term_ids = [], string $l
             SET title = :title, seo_title = :seo_title, seo_description = :seo_description, 
                 seo_focus_keyword = :seo_focus_keyword, slug = :slug, auto_slug = :auto_slug, 
                 body = :body, format = :format, keywords = :keywords, fields_data = :fields_data, 
-                status = :status, publish_on = :publish_on, unpublish_on = :unpublish_on, template = :template
+                status = :status, track_analytics = :track_analytics, publish_on = :publish_on, 
+                unpublish_on = :unpublish_on, template = :template
             WHERE id = :id
         ');
         $stmt->execute([
@@ -268,6 +274,7 @@ function save_node(array $data, ?int $id = null, array $term_ids = [], string $l
             'keywords'          => $keywords,
             'fields_data'       => $fields_json,
             'status'            => $data['status'] ?? 'published',
+            'track_analytics'   => $track_analytics,
             'publish_on'        => !empty($data['publish_on']) ? $data['publish_on'] : null,
             'unpublish_on'      => !empty($data['unpublish_on']) ? $data['unpublish_on'] : null,
             'template'          => $data['template'] ?? null,
@@ -315,6 +322,7 @@ function save_node(array $data, ?int $id = null, array $term_ids = [], string $l
             'node'    => array_merge($data, [
                 'id'                => $saved_id, 
                 'slug'              => $slug,
+                'track_analytics'   => $track_analytics,
                 'seo_title'         => $seo_title,
                 'seo_description'   => $seo_description,
                 'seo_focus_keyword' => $seo_focus_keyword,
@@ -551,6 +559,14 @@ function render_region(string $region, string $current_slug, ?array $node = null
 }
 
 function watchdog(string $type, string $message, string $severity = 'notice', ?string $link = null): void {
+    // Suppress high-volume scanner probes, robots.txt/icon requests, and missing static assets
+    if ($type === 'page_not_found') {
+        $noise_patterns = '#/(robots\.txt|sitemap.*\.xml(\.gz)?|favicon\.ico|apple-touch-icon.*|ads\.txt|\.well-known/.*|wp-login\.php|wp-admin.*|wp-content.*|xmlrpc\.php|\.env)|\.(css|js|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|eot)(\'|\"|\s|$)#i';
+        if (preg_match($noise_patterns, $message)) {
+            return;
+        }
+    }
+
     try {
         $db = get_db();
         $uid = isset($_SESSION['user']['id']) ? (int)$_SESSION['user']['id'] : null;
@@ -561,6 +577,11 @@ function watchdog(string $type, string $message, string $severity = 'notice', ?s
             VALUES (?, ?, ?, ?, ?, ?)
         ');
         $stmt->execute([$uid, $type, $message, $severity, $link, $ip]);
+
+        // Probabilistic log rotation (~1% of writes): retain newest 5,000 watchdog entries
+        if (random_int(1, 100) === 1) {
+            $db->exec('DELETE FROM watchdog WHERE id <= (SELECT id FROM (SELECT id FROM watchdog ORDER BY id DESC LIMIT 1 OFFSET 5000) AS t)');
+        }
     } catch (\Throwable $e) {
         error_log("Watchdog failure: " . $e->getMessage());
     }
@@ -774,6 +795,25 @@ function format_field_value(array $field, mixed $val): string {
             return count($out) > 1
                 ? '<div class="field-image-gallery" style="display:flex; flex-wrap:wrap; gap:12px;">' . implode('', $out) . '</div>'
                 : $out[0];
+
+        case 'video':
+            $videos = is_array($val) ? $val : [trim((string)$val)];
+            $videos = array_values(array_filter(array_map(static fn($u) => trim((string)$u), $videos)));
+            if (empty($videos)) {
+                return '';
+            }
+            $embeds = [];
+            foreach ($videos as $vid_url) {
+                $vid_id = get_youtube_id($vid_url);
+                if ($vid_id !== null) {
+                    $embeds[] = '<div class="field-video-embed" style="position:relative; padding-bottom:56.25%; height:0; overflow:hidden; max-width:100%; border-radius:6px; border:1px solid #e2e8f0; margin-top:6px;">'
+                              . '<iframe src="https://www.youtube-nocookie.com/embed/' . htmlspecialchars($vid_id) . '" title="YouTube video player" style="position:absolute; top:0; left:0; width:100%; height:100%; border:0;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe>'
+                              . '</div>';
+                } else {
+                    $embeds[] = '<a href="' . htmlspecialchars($vid_url) . '" target="_blank" rel="noopener">' . htmlspecialchars($vid_url) . '</a>';
+                }
+            }
+            return implode('', $embeds);
             
         case 'file':
             $files = is_array($val) ? $val : [trim((string)$val)];
@@ -984,14 +1024,14 @@ function get_node_teaser(array $node, int $length = 130): string {
         $raw = $fd['body'] ?? $fd['field_body'] ?? $fd['body_value'] ?? $fd['teaser'] ?? '';
     }
 
-    // Decode HTML entities (&lt;p&gt;, &amp;, &nbsp;, etc.)
+    // Decode HTML entities (<p>, &,  , etc.)
     $text = html_entity_decode((string)$raw, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
     // Strip HTML and PHP tags
     $text = strip_tags($text);
 
     // Replace non-breaking spaces and invisible characters with standard spaces
-    $text = str_replace(["\xc2\xa0", '&nbsp;', '&#160;'], ' ', $text);
+    $text = str_replace(["\xc2\xa0", ' ', ' '], ' ', $text);
 
     // Collapse multi-line whitespace and trim edges
     $text = trim((string)preg_replace('/\s+/u', ' ', $text));
@@ -1112,7 +1152,7 @@ function render_similar_content(?array $node, int $limit = 2): string {
                     </p>
                 <?php endif; ?>
                 <a href="<?= htmlspecialchars($article_url) ?>" style="display: inline-block; font-size: 0.82rem; font-weight: 700; color: var(--frnp-navy, #0b2545); text-decoration: underline;">
-                    Read More &raquo;
+                    Read More »
                 </a>
             </article>
         <?php endforeach; ?>
