@@ -130,7 +130,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'ajax_upload' && $_SERVER['REQ
     }
 
     $clean_name = preg_replace('/[^a-zA-Z0-9_\.-]/', '_', pathinfo($up['name'], PATHINFO_FILENAME));
-        $new_filename = sprintf('%s.%s', $clean_name, $ext);
+    $new_filename = sprintf('%s.%s', $clean_name, $ext);
     $dest = $dest_dir . $new_filename;
 
     if (move_uploaded_file($up['tmp_name'], $dest)) {
@@ -176,6 +176,10 @@ $content_type = get_content_type($type_key);
 if (!$content_type) {
     die('Content type not found.');
 }
+
+$track_analytics = $node
+    ? (int)($node['track_analytics'] ?? 0)
+    : (int)($content_type['default_track_analytics'] ?? 0);
 
 $db = get_db();
 
@@ -369,6 +373,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'fields_data'       => $custom_data,
         'uid'               => current_user()['id'],
         'status'            => in_array($_POST['status'] ?? '', ['draft', 'in_review', 'published', 'archived'], true) ? $_POST['status'] : 'draft',
+        'track_analytics'   => isset($_POST['track_analytics']) ? 1 : 0,
         'publish_on'        => !empty($_POST['publish_on']) ? str_replace('T', ' ', $_POST['publish_on']) : null,
         'unpublish_on'      => !empty($_POST['unpublish_on']) ? str_replace('T', ' ', $_POST['unpublish_on']) : null,
         'template'          => !empty($_POST['template']) ? trim($_POST['template']) : null
@@ -566,9 +571,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                                     <div style="width: 100%; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden;">
                                                         <div id="progress_bar_<?= htmlspecialchars($fname) ?>" style="width: 0%; height: 100%; background: #0b2545; transition: width 0.15s ease;"></div>
                                                     </div>
-                                                </div>
-
-                                                <div id="feedback_<?= htmlspecialchars($fname) ?>" style="margin-top: 10px; flex-direction: column; gap: 8px; display: <?= empty($multi_vals) ? 'none' : 'flex' ?>;">
                                                 </div>
 
                                                 <div id="feedback_<?= htmlspecialchars($fname) ?>" style="margin-top: 10px; flex-direction: column; gap: 8px; display: <?= empty($multi_vals) ? 'none' : 'flex' ?>;">
@@ -799,6 +801,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <div class="form-row">
                                 <label>Template Override</label>
                                 <input type="text" name="template" value="<?= htmlspecialchars($node['template'] ?? '') ?>" placeholder="e.g. node--custom">
+                            </div>
+
+                            <div class="form-row" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #f1f5f9;">
+                                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600;">
+                                    <input type="checkbox" name="track_analytics" value="1" <?= $track_analytics ? 'checked' : '' ?>>
+                                    Track page analytics
+                                </label>
+                                <small style="color:#64748b; display:block; margin-top:4px;">
+                                    Record human page views and referrers for this page in Real-Time Analytics.
+                                </small>
                             </div>
                         </div>
 
