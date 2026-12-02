@@ -25,6 +25,20 @@ ALTER TABLE `analytics_hits`
 ALTER TABLE `watchdog`
   ADD INDEX `idx_type_id` (`type`, `id`);
 
+###STEP 1.5###
+
+<rule name="Block Scanner Probes" stopProcessing="true">
+  <match url="^(wp-login\.php|wp-admin|wp-content|wp-includes|xmlrpc\.php|\.env|ads\.txt)" ignoreCase="true" />
+  <action type="CustomResponse" statusCode="404" statusReason="Not Found" statusDescription="Not Found" />
+</rule>
+<rule name="Ignore Missing Static Assets" stopProcessing="true">
+  <match url="\.(pdf|jpg|jpeg|png|webp|gif|svg|css|js|ico|txt|xml|gz|zip|woff2?|ttf|eot|mp4|webm)$" ignoreCase="true" />
+  <conditions>
+    <add input="{REQUEST_FILENAME}" matchType="IsFile" negate="true" />
+  </conditions>
+  <action type="CustomResponse" statusCode="404" statusReason="Not Found" statusDescription="The requested file was not found." />
+</rule>
+
 ###STEP 2####
 
 DELETE FROM analytics_hits WHERE device_type = 'bot' OR is_staff = 1 OR node_id IS NULL;
