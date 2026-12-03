@@ -9,6 +9,15 @@ require_permission('administer_site');
 
 $db = get_db();
 
+// Normalize status filter for Currently Tracked Pages:
+// 'published' (default), 'unpublished', or 'all'
+$status_filter = strtolower(trim($_GET['status'] ?? 'published'));
+if (!in_array($status_filter, ['published', 'unpublished', 'all'], true)) {
+    $status_filter = 'published';
+}
+
+$status_query_suffix = ($status_filter !== 'published') ? ('?status=' . urlencode($status_filter)) : '';
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     validate_csrf();
     $action = $_POST['action'] ?? '';
@@ -25,7 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         @unlink(sys_get_temp_dir() . '/frnp_realtime_metrics.json');
 
         set_flash('success', $new_state === '1' ? 'Analytics collection resumed.' : 'Analytics collection paused site-wide.');
-        header('Location: ' . base_path('admin/analytics.php'));
+        header('Location: ' . base_path('admin/analytics.php' . $status_query_suffix));
         exit;
     }
 
@@ -38,7 +47,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         @unlink(sys_get_temp_dir() . '/frnp_realtime_metrics.json');
         watchdog('system', "Purged {$deleted_count} analytics_hits records older than 30 days.", 'notice');
         set_flash('success', "Deleted {$deleted_count} analytics record(s) older than 30 days.");
-        header('Location: ' . base_path('admin/analytics.php'));
+        header('Location: ' . base_path('admin/analytics.php' . $status_query_suffix));
         exit;
     }
 
@@ -51,7 +60,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             @unlink(sys_get_temp_dir() . '/frnp_realtime_metrics.json');
             set_flash('success', 'Stopped analytics tracking for that page.');
         }
-        header('Location: ' . base_path('admin/analytics.php'));
+        header('Location: ' . base_path('admin/analytics.php' . $status_query_suffix));
         exit;
     }
 }
@@ -59,17 +68,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $collection_enabled = is_analytics_collection_enabled();
 $metrics = get_realtime_metrics();
 
-$tracked_nodes = $db->query("
-    SELECT n.id, n.title, n.slug, ct.name AS type_name,
+$tracked_sql = "
+    SELECT n.id, n.title, n.slug, n.status, ct.name AS type_name,
            COUNT(a.id) AS total_hits,
            COUNT(DISTINCT a.session_hash) AS unique_sessions
     FROM nodes n
     JOIN content_types ct ON ct.type = n.type
     LEFT JOIN analytics_hits a ON a.node_id = n.id AND a.device_type != 'bot' AND a.is_staff = 0
     WHERE n.track_analytics = 1
-    GROUP BY n.id, n.title, n.slug, ct.name
+";
+
+if ($status_filter === 'published') {
+    $tracked_sql .= " AND (n.status = 'published' OR n.status = '1' OR n.status = 1)";
+} elseif ($status_filter === 'unpublished') {
+    $tracked_sql .= " AND (n.status != 'published' AND n.status != '1' AND n.status != 1)";
+}
+
+$tracked_sql .= "
+    GROUP BY n.id, n.title, n.slug, n.status, ct.name
     ORDER BY total_hits DESC, n.title ASC
-")->fetchAll();
+";
+
+$tracked_nodes = $db->query($tracked_sql)->fetchAll();
 ?>
 <!DOCTYPE html>
 <html>
@@ -199,17 +219,27 @@ $tracked_nodes = $db->query("
 
             <!-- Currently Opted-In Individual Pages -->
             <section class="card" style="margin-top: 25px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:12px;">
                     <h3 style="margin:0;">Currently Tracked Pages (<?= count($tracked_nodes) ?>)</h3>
-                    <span style="font-size:0.85rem; color:#64748b;">
-                        Enable tracking on any individual news story, procurement, or page via <strong>Edit → Publishing Settings</strong>.
-                    </span>
+
+                    <form method="GET" style="display:flex; align-items:center; gap:10px; margin:0;">
+                        <label for="status_filter" style="font-size:0.85rem; font-weight:600; color:#475569;">Status:</label>
+                        <select id="status_filter" name="status" onchange="this.form.submit()" style="padding:5px 10px; font-size:0.85rem; border:1px solid #cbd5e1; border-radius:4px;">
+                            <option value="published" <?= $status_filter === 'published' ? 'selected' : '' ?>>Published</option>
+                            <option value="unpublished" <?= $status_filter === 'unpublished' ? 'selected' : '' ?>>Unpublished</option>
+                            <option value="all" <?= $status_filter === 'all' ? 'selected' : '' ?>>All (Published & Unpublished)</option>
+                        </select>
+                        <?php if ($status_filter !== 'published'): ?>
+                            <a href="<?= base_path('admin/analytics.php') ?>" class="btn-secondary" style="font-size:0.78rem; padding:5px 10px; text-decoration:none;">Reset</a>
+                        <?php endif; ?>
+                    </form>
                 </div>
                 <table>
                     <thead>
                         <tr>
                             <th>Page Title</th>
                             <th>Type</th>
+                            <th>Status</th>
                             <th>Path</th>
                             <th style="text-align:right;">Total Views</th>
                             <th style="text-align:right;">Unique Sessions</th>
@@ -219,15 +249,23 @@ $tracked_nodes = $db->query("
                     <tbody>
                         <?php if (empty($tracked_nodes)): ?>
                             <tr>
-                                <td colspan="6" style="text-align:center; color:#777;">
-                                    No individual pages are currently opted into analytics. Edit a node and check <strong>Track page analytics</strong> to begin collecting metrics.
+                                <td colspan="7" style="text-align:center; color:#777;">
+                                    No tracked <?= htmlspecialchars($status_filter === 'all' ? '' : $status_filter . ' ') ?>pages match the current filter.
                                 </td>
                             </tr>
                         <?php else: ?>
                             <?php foreach ($tracked_nodes as $tn): ?>
+                            <?php $is_pub = ($tn['status'] === 'published' || $tn['status'] === '1' || (string)$tn['status'] === '1'); ?>
                             <tr>
                                 <td><strong><?= htmlspecialchars($tn['title']) ?></strong></td>
                                 <td><span style="font-size:0.82rem; color:#475569;"><?= htmlspecialchars($tn['type_name']) ?></span></td>
+                                <td>
+                                    <?php if ($is_pub): ?>
+                                        <span style="font-size:0.78rem; font-weight:600; color:#065f46; background:#d1fae5; padding:2px 8px; border-radius:10px;">Published</span>
+                                    <?php else: ?>
+                                        <span style="font-size:0.78rem; font-weight:600; color:#92400e; background:#fef3c7; padding:2px 8px; border-radius:10px;"><?= htmlspecialchars(ucwords(str_replace('_', ' ', (string)$tn['status']))) ?></span>
+                                    <?php endif; ?>
+                                </td>
                                 <td><a href="<?= htmlspecialchars(base_path($tn['slug'])) ?>">/<?= htmlspecialchars($tn['slug']) ?></a></td>
                                 <td style="text-align:right; font-weight:600;"><?= number_format((int)$tn['total_hits']) ?></td>
                                 <td style="text-align:right; color:#64748b;"><?= number_format((int)$tn['unique_sessions']) ?></td>
@@ -262,4 +300,4 @@ $tracked_nodes = $db->query("
     <?php endif; ?>
 </body>
 </html>
-```[cite: 10]
+```[cite: 1, 6, 12]
