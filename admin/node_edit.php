@@ -409,6 +409,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <!DOCTYPE html>
 <html>
 <head>
+	<meta charset="UTF-8">
     <title><?= $id ? 'Edit' : 'Create' ?> <?= htmlspecialchars($content_type['name']) ?> - FRNP CMS</title>
     <link rel="stylesheet" href="<?= base_path('assets/css/admin.css') ?>">
     
@@ -505,7 +506,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                             <?= htmlspecialchars($field['label']) ?>
                                             <?php if ($is_req): ?><span style="color:#c00;">*</span><?php endif; ?>
                                         </label>
-                                        <small style="color: #64748b;">WYSIWYG active • Click 'View HTML' to edit raw source</small>
+                                        <small style="color: #64748b;">WYSIWYG active â€¢ Click 'View HTML' to edit raw source</small>
                                     </div>
                                     <textarea id="node_body" name="body" <?= $req_attr ?>><?= htmlspecialchars($node['body'] ?? '') ?></textarea>
                                     
@@ -581,7 +582,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                                             <?php if ($ftype === 'image'): ?>
                                                                 <img src="<?= htmlspecialchars((string)$file_url) ?>" alt="" style="max-height: 48px; max-width: 70px; object-fit: cover; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff;">
                                                             <?php else: ?>
-                                                                <span style="font-size: 1.25rem;">📄</span>
+                                                                <span style="font-size: 1.25rem;">ðŸ“„</span>
                                                             <?php endif; ?>
                                                             <div style="flex: 1; min-width: 0;">
                                                                 <div style="font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
@@ -638,11 +639,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                                             <?php if ($ftype === 'image'): ?>
                                                                 <img src="<?= htmlspecialchars($single_val) ?>" alt="" style="max-height: 48px; max-width: 70px; object-fit: cover; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff;">
                                                             <?php else: ?>
-                                                                <span style="font-size: 1.25rem;">📄</span>
+                                                                <span style="font-size: 1.25rem;">ðŸ“„</span>
                                                             <?php endif; ?>
                                                             <div style="flex: 1; min-width: 0;">
                                                                 <div style="color: #065f46; font-weight: 700; font-size: 0.85rem;">
-                                                                    ✓ Current <?= $ftype === 'image' ? 'Image' : 'Document' ?>:
+                                                                    âœ“ Current <?= $ftype === 'image' ? 'Image' : 'Document' ?>:
                                                                 </div>
                                                                 <div style="font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                                                                     <a href="<?= htmlspecialchars($single_val) ?>" target="_blank" style="color: #0b2545; font-weight: 600; text-decoration: underline;">
@@ -842,7 +843,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                         <option value=""><Main Menu (Top Level)></option>
                                         <?php foreach ($top_level_menu_items as $p_item): ?>
                                             <option value="<?= $p_item['id'] ?>" <?= ((int)($existing_menu_link['parent_id'] ?? 0) === (int)$p_item['id']) ? 'selected' : '' ?>>
-                                                ↳ <?= htmlspecialchars($p_item['title']) ?>
+                                                â†³ <?= htmlspecialchars($p_item['title']) ?>
                                             </option>
                                         <?php endforeach; ?>
                                     </select>
@@ -870,7 +871,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                             <?php foreach ($node['terms'] as $term_item): ?>
                                                 <span class="autocomplete-deluxe-item" data-id="<?= (int)$term_item['id'] ?>" data-name="<?= htmlspecialchars($term_item['name']) ?>">
                                                     <span class="item-label"><?= htmlspecialchars($term_item['name']) ?></span>
-                                                    <span class="item-remove" onclick="removeDeluxeItem(this, event)">×</span>
+                                                    <span class="item-remove" onclick="removeDeluxeItem(this, event)">Ã—</span>
                                                     <input type="hidden" name="terms[]" value="<?= (int)$term_item['id'] ?>">
                                                 </span>
                                             <?php endforeach; ?>
@@ -1043,7 +1044,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             item.dataset.name = name;
             item.innerHTML = `
                 <span class="item-label">${escapeHtml(name)}</span>
-                <span class="item-remove" onclick="removeDeluxeItem(this, event)">×</span>
+                <span class="item-remove" onclick="removeDeluxeItem(this, event)">Ã—</span>
                 <input type="hidden" name="terms[]" value="${escapeHtml(String(id))}">
             `;
 
@@ -1256,8 +1257,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     const isImage = data.is_img || fieldType === 'image';
                     const previewThumb = isImage 
-                        ? `<img src="${escapeHtml(data.url)}" alt="" style="max-height: 48px; max-width: 70px; object-fit: cover; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff;">`
-                        : `<span style="font-size: 1.25rem;">📄</span>`;
+                        ðŸ“„ `<img src="${escapeHtml(data.url)}" alt="" style="max-height: 48px; max-width: 70px; object-fit: cover; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff;">`
+                        : `<span style="font-size: 1.25rem;">ðŸ“„</span>`;
 
                     const feedbackContainer = document.getElementById('feedback_' + fieldName);
                     feedbackContainer.style.display = 'block';
@@ -1266,7 +1267,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             ${previewThumb}
                             <div style="flex: 1; min-width: 0;">
                                 <div style="color: #065f46; font-weight: 700; font-size: 0.85rem;">
-                                    ✓ ${isImage ? 'Image' : 'Document'} uploaded successfully!
+                                    âœ“ ${isImage ? 'Image' : 'Document'} uploaded successfully!
                                 </div>
                                 <div style="font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                                     <a href="${escapeHtml(data.url)}" target="_blank" style="color: #0b2545; font-weight: 600; text-decoration: underline;">
@@ -1337,8 +1338,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (data.success) {
                         const isImage = data.is_img || fieldType === 'image';
                         const previewThumb = isImage
-                            ? `<img src="${escapeHtml(data.url)}" alt="" style="max-height: 48px; max-width: 70px; object-fit: cover; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff;">`
-                            : `<span style="font-size: 1.25rem;">📄</span>`;
+                            ðŸ“„ `<img src="${escapeHtml(data.url)}" alt="" style="max-height: 48px; max-width: 70px; object-fit: cover; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff;">`
+                            : `<span style="font-size: 1.25rem;">??</span>`;
 
                         feedbackContainer.style.display = 'flex';
                         const row = document.createElement('div');
@@ -1347,7 +1348,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <input type="hidden" name="custom_${escapeHtml(fieldName)}[]" value="${escapeHtml(data.url)}">
                             ${previewThumb}
                             <div style="flex: 1; min-width: 0;">
-                                <div style="color: #065f46; font-weight: 700; font-size: 0.78rem;">✓ Uploaded</div>
+                                <div style="color: #065f46; font-weight: 700; font-size: 0.78rem;">âœ“ Uploaded</div>
                                 <div style="font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                                     <a href="${escapeHtml(data.url)}" target="_blank" style="color: #0b2545; font-weight: 600; text-decoration: underline;">
                                         ${escapeHtml(data.filename)}
