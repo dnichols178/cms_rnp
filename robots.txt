@@ -1,0 +1,41 @@
+# Four Rivers Nuclear Partnership (FRNP) CMS - robots.txt
+
+User-agent: *
+Allow: /
+
+# Block administrative, internal, and utility endpoints
+Disallow: /admin/
+Disallow: /api/
+Disallow: /includes/
+Disallow: /config/
+Disallow: /transfer/
+Disallow: /search
+Disallow: /search404
+Disallow: /404
+Disallow: /xmlrpc.php
+Disallow: /wp-login.php
+Disallow: /wp-admin/
+Disallow: /wp-content/
+
+# Block legacy Drupal 7 / miscellaneous asset paths from crawl loops
+Disallow: /sites/
+Disallow: /misc/
+Disallow: /out/
+
+# Block aggressive SEO/scraper crawlers & AI training bots generating heavy hit/404 volume
+User-agent: MJ12bot
+User-agent: AhrefsBot
+User-agent: SemrushBot
+User-agent: DotBot
+User-agent: PetalBot
+User-agent: Bytespider
+User-agent: ClaudeBot
+User-agent: PerplexityBot
+User-agent: Amazonbot
+User-agent: ShapBot
+User-agent: meta-webindexer
+User-agent: SEOkicks
+User-agent: GoogleOther
+Disallow: /
+
+Sitemap: https://fourriversnuclearpartnership.com/sitemap.xml
