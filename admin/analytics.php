@@ -9,61 +9,59 @@ require_permission('administer_site');
 
 $db = get_db();
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_tracking_scope') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     validate_csrf();
+    $action = $_POST['action'] ?? '';
 
-    $selected_types = $_POST['default_types'] ?? [];
-    if (!is_array($selected_types)) {
-        $selected_types = [];
+    // 1. Toggle global analytics collection on/off
+    if ($action === 'toggle_global') {
+        $new_state = ($_POST['enabled'] ?? '0') === '1' ? '1' : '0';
+        $stmt = $db->prepare("
+            INSERT INTO site_settings (setting_key, setting_value)
+            VALUES ('analytics_enabled', ?)
+            ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)
+        ");
+        $stmt->execute([$new_state]);
+        @unlink(sys_get_temp_dir() . '/frnp_realtime_metrics.json');
+
+        set_flash('success', $new_state === '1' ? 'Analytics collection resumed.' : 'Analytics collection paused site-wide.');
+        header('Location: ' . base_path('admin/analytics.php'));
+        exit;
     }
 
-    $all_types = $db->query('SELECT type FROM content_types')->fetchAll(PDO::FETCH_COLUMN);
-    $upd_ct = $db->prepare('UPDATE content_types SET default_track_analytics = ? WHERE type = ?');
-    $upd_nodes = $db->prepare('UPDATE nodes SET track_analytics = ? WHERE type = ?');
-
-    foreach ($all_types as $ct) {
-        $enabled = in_array($ct, $selected_types, true) ? 1 : 0;
-        $upd_ct->execute([$enabled, $ct]);
-
-        if (!empty($_POST['sync_existing'])) {
-            $upd_nodes->execute([$enabled, $ct]);
+    // 2. Stop tracking a specific node without altering its updated_at timestamp
+    if ($action === 'disable_node_tracking') {
+        $target_id = (int)($_POST['node_id'] ?? 0);
+        if ($target_id > 0) {
+            $stmt = $db->prepare('UPDATE nodes SET track_analytics = 0, updated_at = updated_at WHERE id = ?');
+            $stmt->execute([$target_id]);
+            @unlink(sys_get_temp_dir() . '/frnp_realtime_metrics.json');
+            set_flash('success', 'Stopped analytics tracking for that page.');
         }
+        header('Location: ' . base_path('admin/analytics.php'));
+        exit;
     }
-
-    $paths_input = trim($_POST['tracked_paths'] ?? '');
-    $stmt_set = $db->prepare("
-        INSERT INTO site_settings (setting_key, setting_value)
-        VALUES ('analytics_tracked_paths', ?)
-        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)
-    ");
-    $stmt_set->execute([$paths_input]);
-
-    // Clear dashboard cache immediately
-    @unlink(sys_get_temp_dir() . '/frnp_realtime_metrics.json');
-
-    set_flash('success', 'Analytics tracking rules updated.');
-    header('Location: ' . base_path('admin/analytics.php'));
-    exit;
 }
 
+$collection_enabled = is_analytics_collection_enabled();
 $metrics = get_realtime_metrics();
 
-$content_types = $db->query('
-    SELECT ct.type, ct.name, ct.default_track_analytics,
-           SUM(CASE WHEN n.track_analytics = 1 THEN 1 ELSE 0 END) AS tracked_count,
-           COUNT(n.id) AS total_count
-    FROM content_types ct
-    LEFT JOIN nodes n ON n.type = ct.type
-    GROUP BY ct.type, ct.name, ct.default_track_analytics
-    ORDER BY ct.name ASC
-')->fetchAll();
-
-$tracked_paths_stmt = $db->query("SELECT setting_value FROM site_settings WHERE setting_key = 'analytics_tracked_paths' LIMIT 1");
-$tracked_paths = (string)$tracked_paths_stmt->fetchColumn();
+$tracked_nodes = $db->query("
+    SELECT n.id, n.title, n.slug, ct.name AS type_name,
+           COUNT(a.id) AS total_hits,
+           COUNT(DISTINCT a.session_hash) AS unique_sessions
+    FROM nodes n
+    JOIN content_types ct ON ct.type = n.type
+    LEFT JOIN analytics_hits a ON a.node_id = n.id AND a.device_type != 'bot' AND a.is_staff = 0
+    WHERE n.track_analytics = 1
+    GROUP BY n.id, n.title, n.slug, ct.name
+    ORDER BY total_hits DESC, n.title ASC
+")->fetchAll();
 ?>
 <!DOCTYPE html>
 <html>
 <head>
+    <meta charset="UTF-8">
     <title>Real-Time Site Analytics - FRNP CMS</title>
     <link rel="stylesheet" href="<?= base_path('assets/css/admin.css') ?>">
 </head>
@@ -71,16 +69,44 @@ $tracked_paths = (string)$tracked_paths_stmt->fetchColumn();
     <div class="admin-wrapper">
         <?php require __DIR__ . '/nav.php'; ?>
         <main class="admin-main">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 20px;">
-                <h1>Site Intelligence » Real-Time Tracker</h1>
-                <span style="font-size:0.85rem; color:#64748b;">Auto-refreshing every 30s (when active) • <?= date('H:i:s T') ?></span>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 20px; flex-wrap:wrap; gap:12px;">
+                <div>
+                    <h1 style="margin:0;">Site Intelligence » Page Analytics</h1>
+                    <span style="font-size:0.85rem; color:#64748b;">
+                        Status:
+                        <?php if ($collection_enabled): ?>
+                            <strong style="color:#059669;">Active</strong> • Auto-refreshing every 30s (when tab is active) • <?= date('H:i:s T') ?>
+                        <?php else: ?>
+                            <strong style="color:#dc2626;">Paused</strong> • No new page views are being recorded
+                        <?php endif; ?>
+                    </span>
+                </div>
+
+                <form method="POST" style="margin:0;">
+                    <input type="hidden" name="action" value="toggle_global">
+                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(get_csrf_token()) ?>">
+                    <?php if ($collection_enabled): ?>
+                        <input type="hidden" name="enabled" value="0">
+                        <button type="submit" class="btn-secondary" style="color:#b91c1c; border-color:#fca5a5;">
+                            Pause Analytics Collection
+                        </button>
+                    <?php else: ?>
+                        <input type="hidden" name="enabled" value="1">
+                        <button type="submit" class="btn-primary">
+                            Resume Analytics Collection
+                        </button>
+                    <?php endif; ?>
+                </form>
             </div>
 
             <?php render_flash_messages(); ?>
 
             <div class="stat-grid">
                 <div class="stat-card">
-                    <div class="stat-val"><span class="live-pulse"></span><?= number_format($metrics['active_15m']) ?></div>
+                    <div class="stat-val">
+                        <?php if ($collection_enabled): ?><span class="live-pulse"></span><?php endif; ?>
+                        <?= number_format($metrics['active_15m']) ?>
+                    </div>
                     <div class="stat-label">Active Users (Last 15 Min)</div>
                 </div>
                 <div class="stat-card">
@@ -98,9 +124,9 @@ $tracked_paths = (string)$tracked_paths_stmt->fetchColumn();
             </div>
 
             <div style="display: grid; grid-template-columns: 1.8fr 1fr; gap: 25px;">
-                <!-- Most Active Content Today -->
+                <!-- Most Active Tracked Pages -->
                 <section class="card">
-                    <h3>Top Visited Pages (Last 24 Hours)</h3>
+                    <h3>Top Tracked Pages (Last 24 Hours)</h3>
                     <table>
                         <thead>
                             <tr><th>Route / Slug</th><th style="text-align:right;">Views</th><th style="text-align:right;">Unique Sessions</th></tr>
@@ -148,54 +174,61 @@ $tracked_paths = (string)$tracked_paths_stmt->fetchColumn();
                 </section>
             </div>
 
-            <!-- Selective Page Tracking Scope -->
+            <!-- Currently Opted-In Individual Pages -->
             <section class="card" style="margin-top: 25px;">
-                <h3>Tracking Scope & Opt-In Rules</h3>
-                <p style="color:#64748b; font-size:0.9rem; margin-bottom:15px;">
-                    Only opted-in nodes and listed routes record hits. Individual pages can also be toggled on their edit screen.
-                </p>
-                <form method="POST">
-                    <input type="hidden" name="action" value="save_tracking_scope">
-                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(get_csrf_token()) ?>">
-
-                    <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 25px;">
-                        <div>
-                            <strong>Default Tracking by Content Type</strong>
-                            <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
-                                <?php foreach ($content_types as $ct): ?>
-                                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-                                        <input type="checkbox" name="default_types[]" value="<?= htmlspecialchars($ct['type']) ?>"
-                                            <?= !empty($ct['default_track_analytics']) ? 'checked' : '' ?>>
-                                        <span>
-                                            <?= htmlspecialchars($ct['name']) ?>
-                                            <small style="color:#64748b;">(<?= (int)$ct['tracked_count'] ?> / <?= (int)$ct['total_count'] ?> nodes active)</small>
-                                        </span>
-                                    </label>
-                                <?php endforeach; ?>
-                            </div>
-                            <label style="display:flex; align-items:center; gap:8px; margin-top:12px; font-size:0.85rem; color:#475569; cursor:pointer;">
-                                <input type="checkbox" name="sync_existing" value="1">
-                                Apply these defaults to all existing nodes on save
-                            </label>
-                        </div>
-
-                        <div>
-                            <strong>Tracked Non-Node Routes (one slug per line)</strong>
-                            <textarea name="tracked_paths" rows="4" style="width:100%; margin-top:8px; font-family:monospace;"
-                                      placeholder="procurement
-volunteer/science-bowl"><?= htmlspecialchars($tracked_paths) ?></textarea>
-                            <small style="color:#64748b;">Used for views or custom forms without a node ID (omit <code>home</code> to exclude it).</small>
-                        </div>
-                    </div>
-
-                    <div style="margin-top:15px;">
-                        <button type="submit" class="btn-primary">Save Tracking Rules</button>
-                    </div>
-                </form>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <h3 style="margin:0;">Currently Tracked Pages (<?= count($tracked_nodes) ?>)</h3>
+                    <span style="font-size:0.85rem; color:#64748b;">
+                        Enable tracking on any individual news story, procurement, or page via <strong>Edit → Publishing Settings</strong>.
+                    </span>
+                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Page Title</th>
+                            <th>Type</th>
+                            <th>Path</th>
+                            <th style="text-align:right;">Total Views</th>
+                            <th style="text-align:right;">Unique Sessions</th>
+                            <th style="text-align:right;">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if (empty($tracked_nodes)): ?>
+                            <tr>
+                                <td colspan="6" style="text-align:center; color:#777;">
+                                    No individual pages are currently opted into analytics. Edit a node and check <strong>Track page analytics</strong> to begin collecting metrics.
+                                </td>
+                            </tr>
+                        <?php else: ?>
+                            <?php foreach ($tracked_nodes as $tn): ?>
+                            <tr>
+                                <td><strong><?= htmlspecialchars($tn['title']) ?></strong></td>
+                                <td><span style="font-size:0.82rem; color:#475569;"><?= htmlspecialchars($tn['type_name']) ?></span></td>
+                                <td><a href="<?= htmlspecialchars(base_path($tn['slug'])) ?>">/<?= htmlspecialchars($tn['slug']) ?></a></td>
+                                <td style="text-align:right; font-weight:600;"><?= number_format((int)$tn['total_hits']) ?></td>
+                                <td style="text-align:right; color:#64748b;"><?= number_format((int)$tn['unique_sessions']) ?></td>
+                                <td style="text-align:right; white-space:nowrap;">
+                                    <a href="<?= base_path('admin/node_edit.php?id=' . (int)$tn['id']) ?>" class="btn-secondary" style="font-size:0.78rem; padding:4px 8px; text-decoration:none;">Edit</a>
+                                    <form method="POST" style="display:inline; margin-left:4px;">
+                                        <input type="hidden" name="action" value="disable_node_tracking">
+                                        <input type="hidden" name="node_id" value="<?= (int)$tn['id'] ?>">
+                                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(get_csrf_token()) ?>">
+                                        <button type="submit" class="btn-secondary" style="font-size:0.78rem; padding:4px 8px; color:#b91c1c;">
+                                            Stop Tracking
+                                        </button>
+                                    </form>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
             </section>
         </main>
     </div>
 
+    <?php if ($collection_enabled): ?>
     <script>
     setInterval(() => {
         if (!document.hidden) {
@@ -203,5 +236,6 @@ volunteer/science-bowl"><?= htmlspecialchars($tracked_paths) ?></textarea>
         }
     }, 30000);
     </script>
+    <?php endif; ?>
 </body>
 </html>
