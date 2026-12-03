@@ -29,7 +29,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
-    // 2. Stop tracking a specific node without altering its updated_at timestamp
+    // 2. Purge analytics records older than 30 days
+    if ($action === 'purge_old_analytics') {
+        $stmt = $db->prepare('DELETE FROM analytics_hits WHERE created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)');
+        $stmt->execute();
+        $deleted_count = $stmt->rowCount();
+
+        @unlink(sys_get_temp_dir() . '/frnp_realtime_metrics.json');
+        watchdog('system', "Purged {$deleted_count} analytics_hits records older than 30 days.", 'notice');
+        set_flash('success', "Deleted {$deleted_count} analytics record(s) older than 30 days.");
+        header('Location: ' . base_path('admin/analytics.php'));
+        exit;
+    }
+
+    // 3. Stop tracking a specific node without altering its updated_at timestamp
     if ($action === 'disable_node_tracking') {
         $target_id = (int)($_POST['node_id'] ?? 0);
         if ($target_id > 0) {
@@ -82,21 +95,31 @@ $tracked_nodes = $db->query("
                     </span>
                 </div>
 
-                <form method="POST" style="margin:0;">
-                    <input type="hidden" name="action" value="toggle_global">
-                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(get_csrf_token()) ?>">
-                    <?php if ($collection_enabled): ?>
-                        <input type="hidden" name="enabled" value="0">
+                <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                    <form method="POST" style="margin:0;" onsubmit="return confirm('Delete all analytics records older than 30 days? This action cannot be undone.');">
+                        <input type="hidden" name="action" value="purge_old_analytics">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(get_csrf_token()) ?>">
                         <button type="submit" class="btn-secondary" style="color:#b91c1c; border-color:#fca5a5;">
-                            Pause Analytics Collection
+                            Clear Analytics Older Than 30 Days
                         </button>
-                    <?php else: ?>
-                        <input type="hidden" name="enabled" value="1">
-                        <button type="submit" class="btn-primary">
-                            Resume Analytics Collection
-                        </button>
-                    <?php endif; ?>
-                </form>
+                    </form>
+
+                    <form method="POST" style="margin:0;">
+                        <input type="hidden" name="action" value="toggle_global">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(get_csrf_token()) ?>">
+                        <?php if ($collection_enabled): ?>
+                            <input type="hidden" name="enabled" value="0">
+                            <button type="submit" class="btn-secondary" style="color:#b91c1c; border-color:#fca5a5;">
+                                Pause Analytics Collection
+                            </button>
+                        <?php else: ?>
+                            <input type="hidden" name="enabled" value="1">
+                            <button type="submit" class="btn-primary">
+                                Resume Analytics Collection
+                            </button>
+                        <?php endif; ?>
+                    </form>
+                </div>
             </div>
 
             <?php render_flash_messages(); ?>
@@ -239,3 +262,4 @@ $tracked_nodes = $db->query("
     <?php endif; ?>
 </body>
 </html>
+```[cite: 10]
