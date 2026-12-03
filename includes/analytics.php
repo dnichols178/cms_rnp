@@ -4,48 +4,50 @@ declare(strict_types=1);
 require_once __DIR__ . '/../config/database.php';
 
 /**
- * Determine whether the current node or custom route is opted into analytics.
+ * Check whether global analytics collection is currently active.
  */
-function should_track_pageview(?array $node, string $normalized_path): bool {
-    // 1. Database-backed nodes: strictly obey the node's track_analytics flag
-    if (!empty($node['id'])) {
-        return !empty($node['track_analytics']);
-    }
-
-    // 2. Non-node routes (views, custom forms): check site_settings allowlist
-    static $allowed_paths = null;
-    if ($allowed_paths === null) {
+function is_analytics_collection_enabled(): bool {
+    static $enabled = null;
+    if ($enabled === null) {
         try {
             $db = get_db();
-            $stmt = $db->prepare("SELECT setting_value FROM site_settings WHERE setting_key = 'analytics_tracked_paths' LIMIT 1");
+            $stmt = $db->prepare("SELECT setting_value FROM site_settings WHERE setting_key = 'analytics_enabled' LIMIT 1");
             $stmt->execute();
-            $raw = (string)$stmt->fetchColumn();
-            $allowed_paths = array_filter(array_map(
-                static fn(string $p): string => trim($p, " \t\n\r\0\x0B/"),
-                preg_split('/\r\n|\r|\n/', $raw) ?: []
-            ));
+            $val = $stmt->fetchColumn();
+            // Enabled by default unless explicitly set to '0'
+            $enabled = ($val === false || $val === '1');
         } catch (\Throwable $e) {
-            $allowed_paths = [];
+            $enabled = true;
         }
     }
-
-    return in_array($normalized_path, $allowed_paths, true);
+    return $enabled;
 }
 
 /**
- * Record an inbound request for real-time site analytics.
+ * Record an inbound request strictly for individual opted-in nodes.
  */
 function record_pageview(?array $node = null, bool $is_404 = false): void {
-    // 1. Ignore 404s, non-200 HTTP responses, and non-GET requests (HEAD, POST, OPTIONS, etc.)
+    // 1. Master kill-switch check
+    if (!is_analytics_collection_enabled()) {
+        return;
+    }
+
+    // 2. Ignore 404s, non-200 HTTP responses, and non-GET requests (HEAD, POST, etc.)
     $status_code = http_response_code();
     if ($is_404 || ($status_code !== false && $status_code !== 200) || ($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
+        return;
+    }
+
+    // 3. Strictly require a database-backed node with track_analytics enabled
+    // Excludes root/parent Views (/procurement, /news), home, custom pages, and static files
+    if (empty($node['id']) || empty($node['track_analytics'])) {
         return;
     }
 
     $uri = $_SERVER['REQUEST_URI'] ?? '/';
     $url_path = parse_url($uri, PHP_URL_PATH) ?? '/';
 
-    // 2. Ignore admin, API, static assets, robots.txt, sitemaps, and common scanner probes
+    // 4. Exclude admin, API, static assets, robots.txt, and common scanner probes
     if (
         str_starts_with($url_path, base_path('admin')) ||
         str_starts_with($url_path, base_path('api')) ||
@@ -55,29 +57,22 @@ function record_pageview(?array $node = null, bool $is_404 = false): void {
         return;
     }
 
-    // 3. Normalize path and exit early if this page/route is not selected for tracking
-    $path = trim($_GET['q'] ?? $url_path, '/');
-    if ($path === '' || $path === 'cms' || $path === 'cms/index.php') {
-        $path = 'home';
-    } else {
-        $path = preg_replace('#^cms/#', '', $path);
-    }
-
-    if (!should_track_pageview($node, $path)) {
-        return;
-    }
-
-    // 4. Exclude logged-in staff and localhost traffic
+    // 5. Exclude logged-in staff and localhost traffic
     $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
     $is_staff = (session_status() === PHP_SESSION_ACTIVE && !empty($_SESSION['user']));
     if ($is_staff || $ip === '127.0.0.1' || $ip === '::1') {
         return;
     }
 
-    // 5. Exclude bots, crawlers, headless browsers, and uptime monitors
+    // 6. Exclude bots, crawlers, headless browsers, and uptime monitors
     $ua = trim($_SERVER['HTTP_USER_AGENT'] ?? '');
     $bot_patterns = '/(bot|crawl|slurp|spider|mediapartners|lighthouse|headlesschrome|amazonbot|shapbot|meta-webindexer|seokicks|mj12bot|bytespider|petalbot|claudebot|perplexitybot|ahrefsbot|semrushbot|dotbot|uptimemonitoring|facebookexternalhit|facebot|qbusiness|prefetch proxy|internetdata|alittle)/i';
     if ($ua === '' || preg_match($bot_patterns, $ua)) {
+        return;
+    }
+
+    $path = trim((string)($node['slug'] ?? ($_GET['q'] ?? $url_path)), '/');
+    if ($path === '') {
         return;
     }
 
@@ -90,7 +85,7 @@ function record_pageview(?array $node = null, bool $is_404 = false): void {
 
     $session_hash = md5($ip . $ua . date('Y-m-d'));
     $referer = isset($_SERVER['HTTP_REFERER']) ? substr(trim($_SERVER['HTTP_REFERER']), 0, 255) : null;
-    $node_id = !empty($node['id']) ? (int)$node['id'] : null;
+    $node_id = (int)$node['id'];
 
     try {
         $db = get_db();
@@ -109,7 +104,7 @@ function record_pageview(?array $node = null, bool $is_404 = false): void {
             $session_hash
         ]);
 
-        // 6. Probabilistic retention cleanup (~0.5% of tracked hits) to prune rows older than 90 days
+        // 7. Probabilistic retention cleanup (~0.5% of tracked hits) to prune rows older than 90 days
         if (random_int(1, 200) === 1) {
             $db->exec('DELETE FROM analytics_hits WHERE created_at < DATE_SUB(NOW(), INTERVAL 90 DAY) LIMIT 2000');
         }
@@ -140,6 +135,7 @@ function get_realtime_metrics(): array {
             COUNT(DISTINCT CASE WHEN created_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE) THEN session_hash END) AS active_15m
         FROM analytics_hits
         WHERE created_at >= CURDATE()
+          AND node_id IS NOT NULL
           AND device_type != "bot"
           AND is_staff = 0
         GROUP BY device_type
@@ -157,11 +153,12 @@ function get_realtime_metrics(): array {
         $active_now += (int)$row['active_15m'];
     }
 
-    // 2. Top active opted-in pages in the last 24 hours
+    // 2. Top active opted-in nodes in the last 24 hours
     $pages_stmt = $db->query('
         SELECT path, COUNT(*) AS hits, COUNT(DISTINCT session_hash) AS unique_visitors
         FROM analytics_hits 
         WHERE created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+          AND node_id IS NOT NULL
           AND device_type != "bot"
           AND is_staff = 0
         GROUP BY path 
@@ -176,6 +173,7 @@ function get_realtime_metrics(): array {
         SELECT referer, COUNT(*) AS count 
         FROM analytics_hits 
         WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+          AND node_id IS NOT NULL
           AND device_type != "bot"
           AND is_staff = 0
           AND referer IS NOT NULL 
