@@ -91,8 +91,8 @@ function record_pageview(?array $node = null, bool $is_404 = false): void {
         $db = get_db();
         $stmt = $db->prepare('
             INSERT INTO analytics_hits 
-            (path, node_id, ip_address, user_agent, referer, device_type, session_hash, is_staff)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+            (path, node_id, ip_address, user_agent, referer, device_type, session_hash, is_staff, downloads)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
         ');
         $stmt->execute([
             $path,
@@ -136,6 +136,7 @@ function get_realtime_metrics(): array {
         FROM analytics_hits
         WHERE created_at >= CURDATE()
           AND node_id IS NOT NULL
+          AND downloads = 0
           AND device_type != "bot"
           AND is_staff = 0
         GROUP BY device_type
@@ -159,6 +160,7 @@ function get_realtime_metrics(): array {
         FROM analytics_hits 
         WHERE created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
           AND node_id IS NOT NULL
+          AND downloads = 0
           AND device_type != "bot"
           AND is_staff = 0
         GROUP BY path 
@@ -174,6 +176,7 @@ function get_realtime_metrics(): array {
         FROM analytics_hits 
         WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
           AND node_id IS NOT NULL
+          AND downloads = 0
           AND device_type != "bot"
           AND is_staff = 0
           AND referer IS NOT NULL 
