@@ -38,7 +38,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
-    // 2. Purge analytics records older than 30 days
+    // 2. Purge analytics_hits records older than 30 days
     if ($action === 'purge_old_analytics') {
         $stmt = $db->prepare('DELETE FROM analytics_hits WHERE created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)');
         $stmt->execute();
@@ -68,25 +68,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $collection_enabled = is_analytics_collection_enabled();
 $metrics = get_realtime_metrics();
 
-$tracked_sql = "
-    SELECT n.id, n.title, n.slug, n.status, ct.name AS type_name,
-           COUNT(a.id) AS total_hits,
-           COUNT(DISTINCT a.session_hash) AS unique_sessions
-    FROM nodes n
-    JOIN content_types ct ON ct.type = n.type
-    LEFT JOIN analytics_hits a ON a.node_id = n.id AND a.device_type != 'bot' AND a.is_staff = 0
-    WHERE n.track_analytics = 1
-";
-
+$status_where = '';
 if ($status_filter === 'published') {
-    $tracked_sql .= " AND (n.status = 'published' OR n.status = '1' OR n.status = 1)";
+    $status_where = " AND (n.status = 'published' OR n.status = '1' OR n.status = 1)";
 } elseif ($status_filter === 'unpublished') {
-    $tracked_sql .= " AND (n.status != 'published' AND n.status != '1' AND n.status != 1)";
+    $status_where = " AND (n.status != 'published' AND n.status != '1' AND n.status != 1)";
 }
 
-$tracked_sql .= "
+$tracked_sql = "
+    SELECT n.id, n.title, n.slug, n.status, ct.name AS type_name,
+           COALESCE(SUM(CASE WHEN a.device_type != 'bot' AND a.is_staff = 0 AND a.downloads = 0 THEN 1 ELSE 0 END), 0) AS total_hits,
+           COUNT(DISTINCT CASE WHEN a.device_type != 'bot' AND a.is_staff = 0 AND a.downloads = 0 THEN a.session_hash END) AS unique_sessions,
+           COALESCE(SUM(CASE WHEN a.device_type != 'bot' AND a.is_staff = 0 THEN a.downloads ELSE 0 END), 0) AS downloads
+    FROM nodes n
+    JOIN content_types ct ON ct.type = n.type
+    LEFT JOIN analytics_hits a ON a.node_id = n.id
+    WHERE n.track_analytics = 1
+    {$status_where}
     GROUP BY n.id, n.title, n.slug, n.status, ct.name
-    ORDER BY total_hits DESC, n.title ASC
+    ORDER BY total_hits DESC, downloads DESC, n.title ASC
 ";
 
 $tracked_nodes = $db->query($tracked_sql)->fetchAll();
@@ -110,7 +110,7 @@ $tracked_nodes = $db->query($tracked_sql)->fetchAll();
                         <?php if ($collection_enabled): ?>
                             <strong style="color:#059669;">Active</strong> • Auto-refreshing every 30s (when tab is active) • <?= date('H:i:s T') ?>
                         <?php else: ?>
-                            <strong style="color:#dc2626;">Paused</strong> • No new page views are being recorded
+                            <strong style="color:#dc2626;">Paused</strong> • No new page views or downloads are being recorded
                         <?php endif; ?>
                     </span>
                 </div>
@@ -243,13 +243,14 @@ $tracked_nodes = $db->query($tracked_sql)->fetchAll();
                             <th>Path</th>
                             <th style="text-align:right;">Total Views</th>
                             <th style="text-align:right;">Unique Sessions</th>
+                            <th style="text-align:right;">Downloads</th>
                             <th style="text-align:right;">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if (empty($tracked_nodes)): ?>
                             <tr>
-                                <td colspan="7" style="text-align:center; color:#777;">
+                                <td colspan="8" style="text-align:center; color:#777;">
                                     No tracked <?= htmlspecialchars($status_filter === 'all' ? '' : $status_filter . ' ') ?>pages match the current filter.
                                 </td>
                             </tr>
@@ -269,6 +270,7 @@ $tracked_nodes = $db->query($tracked_sql)->fetchAll();
                                 <td><a href="<?= htmlspecialchars(base_path($tn['slug'])) ?>">/<?= htmlspecialchars($tn['slug']) ?></a></td>
                                 <td style="text-align:right; font-weight:600;"><?= number_format((int)$tn['total_hits']) ?></td>
                                 <td style="text-align:right; color:#64748b;"><?= number_format((int)$tn['unique_sessions']) ?></td>
+                                <td style="text-align:right; font-weight:600;"><?= number_format((int)$tn['downloads']) ?></td>
                                 <td style="text-align:right; white-space:nowrap;">
                                     <a href="<?= base_path('admin/node_edit.php?id=' . (int)$tn['id']) ?>" class="btn-secondary" style="font-size:0.78rem; padding:4px 8px; text-decoration:none;">Edit</a>
                                     <form method="POST" style="display:inline; margin-left:4px;">
@@ -300,4 +302,3 @@ $tracked_nodes = $db->query($tracked_sql)->fetchAll();
     <?php endif; ?>
 </body>
 </html>
-```[cite: 1, 6, 12]
