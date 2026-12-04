@@ -252,7 +252,7 @@ if ($accepts_webp && file_exists($webp_fs_path)) {
                         <p class="hero-tagline"><?= htmlspecialchars(get_site_setting('home_hero_subhead', 'Safe. Compliant. Mission-Driven Environmental Remediation.')) ?></p>
                         <div class="hero-button-group">
                             <a href="<?= base_path('program-areas') ?>" class="btn-hero-solid">Explore Operations</a>
-                            <a href="#overviewSection" class="btn-hero-translucent" onclick="smoothScrollToOverview(event)">Project Overview &darr;</a>
+                            <a href="#overviewSection" class="btn-hero-translucent" onclick="smoothScrollToOverview(event)">Project Overview ↓</a>
                         </div>
                     </div>
                     <div class="hero-scroll-cue" onclick="smoothScrollToOverview(event)">
@@ -266,7 +266,7 @@ if ($accepts_webp && file_exists($webp_fs_path)) {
         <section class="hero-banner">
             <div class="container">
                 <div class="breadcrumb">
-                    <a href="<?= base_path('home') ?>">Home</a> &raquo;
+                    <a href="<?= base_path('home') ?>">Home</a> »
                     <?php if (!empty($node['slug']) && $node['slug'] !== 'home'): ?>
                         <span class="current-page"><?= htmlspecialchars($node['title'] ?? '') ?></span>
                     <?php else: ?>
@@ -318,9 +318,61 @@ if ($accepts_webp && file_exists($webp_fs_path)) {
                 </h1>
             <?php endif; ?>
 
-            <?php render_region('content_top', $node['slug'] ?? '', $node ?? null); ?>
-            <?= $content ?? '' ?>
-            <?php render_region('content_bottom', $node['slug'] ?? '', $node ?? null); ?>
+            <?php
+            $is_rfp_node = (strtolower(trim((string)($node['type'] ?? ''))) === 'request_for_proposal');
+
+            if ($is_rfp_node) {
+                ob_start();
+            }
+
+            render_region('content_top', $node['slug'] ?? '', $node ?? null);
+            echo $content ?? '';
+            render_region('content_bottom', $node['slug'] ?? '', $node ?? null);
+
+            if ($is_rfp_node) {
+                $rfp_html = ob_get_clean();
+
+                if (trim($rfp_html) !== '' && stripos($rfp_html, '<a') !== false) {
+                    $dom = new DOMDocument();
+                    $prev_errors = libxml_use_internal_errors(true);
+                    $dom->loadHTML(
+                        '<?xml encoding="utf-8" ?><div id="rfp-dom-wrap">' . $rfp_html . '</div>',
+                        LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD
+                    );
+                    libxml_clear_errors();
+                    libxml_use_internal_errors($prev_errors);
+
+                    foreach ($dom->getElementsByTagName('a') as $link) {
+                        if ($link->hasAttribute('download')) {
+                            continue;
+                        }
+
+                        $href = trim($link->getAttribute('href'));
+                        $path = (string) parse_url($href, PHP_URL_PATH);
+                        $text = trim($link->textContent);
+
+                        if (preg_match('/\.pdf$/i', $path)) {
+                            $link->setAttribute('download', basename($path));
+                        } elseif (preg_match('/\.pdf$/i', $text)) {
+                            $link->setAttribute('download', basename($text));
+                        }
+                    }
+
+                    $wrapper = $dom->getElementById('rfp-dom-wrap');
+                    if ($wrapper) {
+                        $output = '';
+                        foreach ($wrapper->childNodes as $child) {
+                            $output .= $dom->saveHTML($child);
+                        }
+                        echo $output;
+                    } else {
+                        echo $rfp_html;
+                    }
+                } else {
+                    echo $rfp_html;
+                }
+            }
+            ?>
         </div>
 
         <aside class="sidebar">
@@ -377,7 +429,7 @@ if ($accepts_webp && file_exists($webp_fs_path)) {
         </div>
         <div class="footer-bottom">
             <div class="container footer-bottom-content">
-                <div>&copy; <?= date('Y') ?> <?= htmlspecialchars($footer_copy) ?></div>
+                <div>© <?= date('Y') ?> <?= htmlspecialchars($footer_copy) ?></div>
                 <div>
                     <a href="<?= base_path('sitemap.xml') ?>">XML Sitemap</a>
                     <a href="<?= base_path('contact') ?>">Site Help</a>
@@ -395,6 +447,41 @@ if ($accepts_webp && file_exists($webp_fs_path)) {
             render_site_alerts($node['slug'] ?? ($path ?? 'home'));
         }
     ?>
+
+    <?php if (!empty($node['id']) && !empty($node['track_analytics'])): ?>
+    <script>
+    (function() {
+        const endpoint = <?= json_encode(base_path('api/track_download.php')) ?>;
+        const nodeId = <?= (int)$node['id'] ?>;
+        const filePattern = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv|zip|gz|rar|mp4|mp3)(\?|#|$)/i;
+
+        document.addEventListener('click', function(event) {
+            const link = event.target.closest('a[href]');
+            if (!link) return;
+
+            const href = link.getAttribute('href') || '';
+            if (!filePattern.test(href)) return;
+
+            const payload = JSON.stringify({
+                node_id: nodeId,
+                file_url: link.href
+            });
+
+            if (navigator.sendBeacon) {
+                const blob = new Blob([payload], { type: 'application/json' });
+                navigator.sendBeacon(endpoint, blob);
+            } else {
+                fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: payload,
+                    keepalive: true
+                }).catch(function() {});
+            }
+        }, { capture: true });
+    })();
+    </script>
+    <?php endif; ?>
 
     <!-- Responsive Viewport & Smooth Scroll Telemetry -->
     <script>
