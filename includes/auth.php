@@ -166,3 +166,22 @@ function validate_csrf(): void {
         }
     }
 }
+
+function ensure_permission(string $machine_name, string $description = ''): void {
+    $db = get_db();
+
+    $check = $db->prepare('SELECT id FROM permissions WHERE machine_name = :m LIMIT 1');
+    $check->execute(['m' => $machine_name]);
+    if (!$check->fetchColumn()) {
+        $label_desc = $description !== ''
+            ? $description
+            : ucwords(str_replace('_', ' ', $machine_name));
+        $insert = $db->prepare('INSERT INTO permissions (machine_name, description) VALUES (:m, :d)');
+        $insert->execute(['m' => $machine_name, 'd' => $label_desc]);
+    }
+}
+
+function require_registered_permission(string $machine_name, string $description = ''): void {
+    ensure_permission($machine_name, $description);
+    require_permission($machine_name);
+}
