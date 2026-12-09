@@ -29,8 +29,26 @@ if (!$target_dir || !str_starts_with($target_dir, $base_upload_dir)) {
 $target_input = trim($_GET['target'] ?? '');
 $redirect_url = base_path('admin/file_manager.php' . ($rel_subpath !== '' ? '?dir=' . urlencode($rel_subpath) : '') . ($target_input ? ($rel_subpath !== '' ? '&' : '?') . 'target=' . urlencode($target_input) : ''));
 
-// 1. Handle File Upload
+// 1. Handle File Upload (Supports AJAX progress uploads & standard POST)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_upload']) && isset($_FILES['upload_file'])) {
+    $is_ajax = (strtolower($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'xmlhttprequest');
+
+    $finish_upload = static function (string $type, string $message) use ($is_ajax, $redirect_url): void {
+        if ($is_ajax) {
+            header('Content-Type: application/json; charset=utf-8');
+            if ($type === 'success') {
+                set_flash('success', $message);
+                echo json_encode(['ok' => true, 'redirect' => $redirect_url]);
+            } else {
+                echo json_encode(['ok' => false, 'error' => $message]);
+            }
+            exit;
+        }
+        set_flash($type, $message);
+        header('Location: ' . $redirect_url);
+        exit;
+    };
+
     validate_csrf();
     $file = $_FILES['upload_file'];
 
@@ -40,7 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_upload']) && i
 
         $disallowed = ['php', 'phtml', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'cgi', 'pl', 'py', 'exe', 'sh', 'bash', 'bat', 'htaccess'];
         if (in_array($ext, $disallowed, true)) {
-            set_flash('error', "Security Warning: Uploading .{$ext} executable files is prohibited.");
+            $finish_upload('error', "Security Warning: Uploading .{$ext} executable files is prohibited.");
         } else {
             $safe_name = preg_replace('/[^a-zA-Z0-9_\-\.]/', '_', pathinfo($orig_name, PATHINFO_FILENAME));
             $final_name = $safe_name . '.' . $ext;
@@ -56,16 +74,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_upload']) && i
             if (move_uploaded_file($file['tmp_name'], $dest)) {
                 chmod($dest, 0644);
                 watchdog('media', "Uploaded file: {$final_name}", 'notice');
-                set_flash('success', "File '{$final_name}' uploaded successfully.");
+                $finish_upload('success', "File '{$final_name}' uploaded successfully.");
             } else {
-                set_flash('error', 'Failed to move uploaded file to destination.');
+                $finish_upload('error', 'Failed to move uploaded file to destination.');
             }
         }
     } else {
-        set_flash('error', 'File upload failed with error code: ' . $file['error']);
+        $finish_upload('error', 'File upload failed with error code: ' . $file['error']);
     }
-    header('Location: ' . $redirect_url);
-    exit;
 }
 
 // 2. Handle File Replacement
@@ -425,19 +441,36 @@ if ($rel_subpath !== '') {
         <div class="modal-dialog">
             <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 15px;">
                 <h3 style="margin: 0; color: var(--frnp-navy, #0b2545); font-size: 1.15rem;">Upload File</h3>
-                <button type="button" onclick="closeModal('uploadModal')" style="background: none; border: none; font-size: 1.5rem; cursor: pointer; color: #64748b;">&times;</button>
+                <button type="button" onclick="closeUploadModal()" style="background: none; border: none; font-size: 1.5rem; cursor: pointer; color: #64748b;">×</button>
             </div>
-            <form method="POST" enctype="multipart/form-data" action="<?= htmlspecialchars($redirect_url) ?>">
+            <form id="fmUploadForm" method="POST" enctype="multipart/form-data" action="<?= htmlspecialchars($redirect_url) ?>">
                 <input type="hidden" name="csrf_token" value="<?= get_csrf_token() ?>">
                 <input type="hidden" name="action_upload" value="1">
-                <div class="form-row" style="margin-bottom: 20px;">
+                <div class="form-row" style="margin-bottom: 16px;">
                     <label style="display: block; font-weight: 600; margin-bottom: 8px;">Select File</label>
-                    <input type="file" name="upload_file" required style="width: 100%; padding: 8px; border: 1px dashed #cbd5e1; border-radius: 4px; background: #f8fafc;">
+                    <input type="file" id="fmUploadFileInput" name="upload_file" required style="width: 100%; padding: 8px; border: 1px dashed #cbd5e1; border-radius: 4px; background: #f8fafc;">
                     <small style="color: #64748b; margin-top: 6px; display: block;">Destination: <code>uploads/<?= htmlspecialchars($rel_subpath) ?></code></small>
                 </div>
+
+                <div id="fmUploadError" style="display: none; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; padding: 9px 12px; border-radius: 4px; font-size: 0.84rem; margin-bottom: 14px;"></div>
+
+                <div id="fmUploadProgressWrap" style="display: none; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 11px 14px; margin-bottom: 18px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; font-weight: 700; color: #0b2545;">
+                        <span id="fmUploadProgressLabel">Uploading file...</span>
+                        <span id="fmUploadProgressPct">0%</span>
+                    </div>
+                    <div style="width: 100%; height: 9px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin: 7px 0 6px 0;">
+                        <div id="fmUploadProgressBar" style="width: 0%; height: 100%; background: #0b2545; transition: width 0.15s ease;"></div>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.76rem; color: #64748b;">
+                        <span id="fmUploadProgressBytes">0 B / 0 B</span>
+                        <button type="button" id="fmCancelUploadBtn" style="background: none; border: none; color: #dc2626; font-weight: 600; cursor: pointer; padding: 0;">Cancel Upload</button>
+                    </div>
+                </div>
+
                 <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                    <button type="button" class="btn-secondary" onclick="closeModal('uploadModal')">Cancel</button>
-                    <button type="submit" class="btn-primary">Upload File</button>
+                    <button type="button" id="fmUploadCancelModalBtn" class="btn-secondary" onclick="closeUploadModal()">Cancel</button>
+                    <button type="submit" id="fmUploadSubmitBtn" class="btn-primary">Upload File</button>
                 </div>
             </form>
         </div>
@@ -750,8 +783,147 @@ if ($rel_subpath !== '') {
             }
         }
 
+        let fmActiveUploadXhr = null;
+
+        function formatUploadBytes(bytes) {
+            if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + ' GB';
+            if (bytes >= 1048576)    return (bytes / 1048576).toFixed(1) + ' MB';
+            if (bytes >= 1024)       return Math.round(bytes / 1024) + ' KB';
+            return bytes + ' B';
+        }
+
+        function resetFmUploadUI() {
+            const wrap = document.getElementById('fmUploadProgressWrap');
+            const bar = document.getElementById('fmUploadProgressBar');
+            const pct = document.getElementById('fmUploadProgressPct');
+            const label = document.getElementById('fmUploadProgressLabel');
+            const bytes = document.getElementById('fmUploadProgressBytes');
+            const submitBtn = document.getElementById('fmUploadSubmitBtn');
+            const cancelBtn = document.getElementById('fmUploadCancelModalBtn');
+
+            if (wrap) wrap.style.display = 'none';
+            if (bar) bar.style.width = '0%';
+            if (pct) pct.textContent = '0%';
+            if (label) label.textContent = 'Uploading file...';
+            if (bytes) bytes.textContent = '0 B / 0 B';
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Upload File';
+            }
+            if (cancelBtn) cancelBtn.disabled = false;
+        }
+
+        function closeUploadModal() {
+            if (fmActiveUploadXhr) {
+                if (!confirm('An upload is in progress. Cancel upload and close?')) {
+                    return;
+                }
+                fmActiveUploadXhr.abort();
+                fmActiveUploadXhr = null;
+            }
+            resetFmUploadUI();
+            const errEl = document.getElementById('fmUploadError');
+            if (errEl) {
+                errEl.style.display = 'none';
+                errEl.textContent = '';
+            }
+            closeModal('uploadModal');
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            const uploadForm = document.getElementById('fmUploadForm');
+            const abortBtn = document.getElementById('fmCancelUploadBtn');
+            if (!uploadForm) return;
+
+            if (abortBtn) {
+                abortBtn.addEventListener('click', function() {
+                    if (fmActiveUploadXhr) {
+                        fmActiveUploadXhr.abort();
+                        fmActiveUploadXhr = null;
+                    }
+                });
+            }
+
+            uploadForm.addEventListener('submit', function(e) {
+                const fileInput = document.getElementById('fmUploadFileInput');
+                if (!fileInput || !fileInput.files || fileInput.files.length === 0) return;
+
+                e.preventDefault();
+
+                const errEl = document.getElementById('fmUploadError');
+                const wrap = document.getElementById('fmUploadProgressWrap');
+                const bar = document.getElementById('fmUploadProgressBar');
+                const pct = document.getElementById('fmUploadProgressPct');
+                const label = document.getElementById('fmUploadProgressLabel');
+                const bytes = document.getElementById('fmUploadProgressBytes');
+                const submitBtn = document.getElementById('fmUploadSubmitBtn');
+                const cancelBtn = document.getElementById('fmUploadCancelModalBtn');
+
+                errEl.style.display = 'none';
+                errEl.textContent = '';
+                wrap.style.display = 'block';
+                submitBtn.disabled = true;
+                submitBtn.textContent = 'Uploading...';
+                cancelBtn.disabled = true;
+
+                const formData = new FormData(uploadForm);
+                const xhr = new XMLHttpRequest();
+                fmActiveUploadXhr = xhr;
+
+                xhr.upload.addEventListener('progress', function(evt) {
+                    if (!evt.lengthComputable) return;
+                    const percent = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+                    bar.style.width = percent + '%';
+                    pct.textContent = percent + '%';
+                    bytes.textContent = formatUploadBytes(evt.loaded) + ' / ' + formatUploadBytes(evt.total);
+                    if (percent >= 100) {
+                        label.textContent = 'Saving file to server...';
+                    }
+                });
+
+                xhr.addEventListener('load', function() {
+                    fmActiveUploadXhr = null;
+                    try {
+                        const res = JSON.parse(xhr.responseText);
+                        if (res.ok && res.redirect) {
+                            label.textContent = 'Complete! Refreshing folder...';
+                            window.location.href = res.redirect;
+                            return;
+                        }
+                        errEl.textContent = res.error || 'Upload failed.';
+                    } catch (err) {
+                        errEl.textContent = 'Unexpected server response (HTTP ' + xhr.status + '). Check server upload size limits.';
+                    }
+                    errEl.style.display = 'block';
+                    resetFmUploadUI();
+                });
+
+                xhr.addEventListener('error', function() {
+                    fmActiveUploadXhr = null;
+                    errEl.textContent = 'Network error occurred while uploading the file.';
+                    errEl.style.display = 'block';
+                    resetFmUploadUI();
+                });
+
+                xhr.addEventListener('abort', function() {
+                    fmActiveUploadXhr = null;
+                    errEl.textContent = 'Upload canceled.';
+                    errEl.style.display = 'block';
+                    resetFmUploadUI();
+                });
+
+                xhr.open('POST', uploadForm.action, true);
+                xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                xhr.send(formData);
+            });
+        });
+
         window.onclick = function(e) {
-            ['uploadModal', 'replaceModal', 'newFolderModal', 'renameModal'].forEach(id => {
+            if (e.target === document.getElementById('uploadModal')) {
+                closeUploadModal();
+                return;
+            }
+            ['replaceModal', 'newFolderModal', 'renameModal'].forEach(id => {
                 const modal = document.getElementById(id);
                 if (e.target === modal) {
                     closeModal(id);
