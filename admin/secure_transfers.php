@@ -6,7 +6,10 @@ require_once __DIR__ . '/../includes/content.php';
 require_once __DIR__ . '/../includes/cache.php';
 require_once __DIR__ . '/../includes/mailer.php';
 
-require_permission('administer_site');
+require_registered_permission(
+    'secure_transfer',
+    'Access, upload, and manage files on the Secure Transfer page'
+);
 
 $db = get_db();
 
