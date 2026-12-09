@@ -6,13 +6,6 @@ require_permission('administer_site');
 
 $db = get_db();
 
-// Ensure Training Permissions exist in the permissions table
-$training_permissions = [
-    'add_training'      => 'Upload and create new training modules',
-    'view_any_training' => 'View and manage any training module',
-    'view_own_training' => 'View and manage only own uploaded training modules',
-];
-
 $check_perm = $db->prepare('SELECT id FROM permissions WHERE machine_name = ? LIMIT 1');
 $insert_perm = $db->prepare('INSERT INTO permissions (machine_name, description) VALUES (?, ?)');
 foreach ($training_permissions as $machine_name => $description) {
